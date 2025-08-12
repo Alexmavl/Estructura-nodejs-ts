@@ -1,0 +1,438 @@
+mkdir modular-node-ts-api
+cd modular-node-ts-api
+npm init -y
+
+npm i express typeorm reflect-metadata dotenv mssql pino pino-http swagger-ui-express swagger-jsdoc
+
+npm i cors helmet
+
+npm i -D typescript ts-node nodemon @types/node @types/express rimraf pino-pretty typeorm-ts-node-commonjs
+
+code .
+
+se crea el archivo
+
+tsconfig.json
+
+
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "rootDir": "src",
+    "outDir": "dist",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
+  },
+  "include": ["src"]
+}
+
+nodemon.json
+
+{
+  "watch": ["src"],
+  "ext": "ts,js,json",
+  "ignore": ["dist"],
+  "exec": "node -r ts-node/register/transpile-only src/main.ts"
+}
+
+.env.example
+
+
+# App
+PORT=3000
+NODE_ENV=development
+LOG_LEVEL=info
+
+# SQL Server (Docker)
+DB_HOST=localhost
+DB_PORT=1433
+DB_USER=sa
+DB_PASSWORD=YourStrong!Passw0rd
+DB_NAME=appdb
+DB_ENCRYPT=true
+DB_TRUST_CERT=true
+
+se ejecuta en la terminal
+cp .env.example .env
+
+se crea en la raíz lo siguiente
+docker-compose.yml
+se ingresa la base de datos
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql2022
+    environment:
+      - ACCEPT_EULA=Y
+      - MSSQL_SA_PASSWORD=${DB_PASSWORD:-YourStrong!Passw0rd}
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    restart: unless-stopped
+
+volumes:
+  mssql-data:
+
+luego se ejecuta 
+docker compose up -d 
+
+luego se crean las carpetas
+
+mkdir -p src/core/db/migrations
+mkdir -p src/modules/users
+
+luego en la carpeta de core
+se crea el archivo config.ts 
+luego se ingresa 
+
+import * as dotenv from 'dotenv';
+dotenv.config();
+
+export const config = {
+  env: process.env.NODE_ENV || 'development',
+  port: Number(process.env.PORT || 3000),
+  logLevel: process.env.LOG_LEVEL || 'info',
+  db: {
+    host: process.env.DB_HOST || 'localhost',
+    port: Number(process.env.DB_PORT || 1433),
+    user: process.env.DB_USER || 'sa',
+    password: process.env.DB_PASSWORD || 'YourStrong!Passw0rd',
+    name: process.env.DB_NAME || 'appdb',
+    encrypt: String(process.env.DB_ENCRYPT || 'true') === 'true',
+    trustServerCertificate: String(process.env.DB_TRUST_CERT || 'true') === 'true'
+  }
+};
+
+
+luego logger.ts
+
+import pino from 'pino';
+import { config } from './config';
+
+const isProd = config.env === 'production';
+
+export const logger = pino({
+  level: config.logLevel,
+  transport: !isProd
+    ? { target: 'pino-pretty', options: { translateTime: 'SYS:standard' } }
+    : undefined
+});
+
+en db se crea data-source.ts
+
+import 'reflect-metadata';
+import { DataSource } from 'typeorm';
+import { config } from '../config';
+import { User } from '../../modules/users/user.entity';
+
+export const AppDataSource = new DataSource({
+    type: 'mssql',
+    host: config.db.host,
+    port: config.db.port,
+    username: config.db.user,
+    password: config.db.password,
+    database: config.db.name,
+    synchronize: false,              // usa migraciones
+    logging: false,
+    entities: [ User ],
+    migrations: [ 'src/core/db/migrations/*.ts' ],
+    options: {
+        encrypt: config.db.encrypt,
+        trustServerCertificate: config.db.trustServerCertificate
+    }
+});
+
+export default AppDataSource;
+
+
+luego en core 
+
+swagger.ts
+
+import swaggerJSDoc from 'swagger-jsdoc';
+import { Express } from 'express';
+import swaggerUi from 'swagger-ui-express';
+
+export function setupSwagger(app: Express) {
+    const swaggerSpec = swaggerJSDoc({
+        definition: {
+            openapi: '3.0.3',
+            info: {
+                title: 'Backend API',
+                version: '1.0.0',
+                description: 'Documentación del API con Swagger'
+            },
+            servers: [ { url: 'http://localhost:3000' } ]
+        },
+        apis: [ 'src/**/*.routes.ts', 'src/app.ts' ] // aquí leerá los JSDoc
+    });
+
+    app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+}
+
+se instala 
+
+npm i --save-dev @types/swagger-ui-express
+npm i --save-dev @types/swagger-jsdoc
+
+en la carpeta modules-users
+se crea el archivo 
+
+user.entity.ts
+
+
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
+
+@Entity({ name: 'users' })
+export class User {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string; // uniqueidentifier en SQL Server
+
+  @Column({ length: 120 })
+  name!: string;
+
+  @Index({ unique: true })
+  @Column({ length: 160 })
+  email!: string;
+
+  @CreateDateColumn({ type: 'datetime2' })
+  createdAt!: Date;
+
+  @UpdateDateColumn({ type: 'datetime2' })
+  updatedAt!: Date;
+}
+
+se crea la oto archivo
+user.repository.ts
+
+import { Repository } from 'typeorm';
+import AppDataSource from '../../core/db/data-source';
+import { User } from './user.entity';
+
+export class UserRepository {
+  private repo: Repository<User> = AppDataSource.getRepository(User);
+
+  findAll() {
+    return this.repo.find();
+  }
+
+  findById(id: string) {
+    return this.repo.findOne({ where: { id } });
+  }
+
+  findByEmail(email: string) {
+    return this.repo.findOne({ where: { email } });
+  }
+
+  createAndSave(data: Pick<User, 'name' | 'email'>) {
+    const user = this.repo.create(data);
+    return this.repo.save(user);
+  }
+}
+
+
+user.service.ts
+
+import { UserRepository } from './user.repository';
+
+export class UserService {
+  private repo = new UserRepository();
+
+  list() {
+    return this.repo.findAll();
+  }
+
+  async create(input: { name: string; email: string }) {
+    const existing = await this.repo.findByEmail(input.email);
+    if (existing) throw new Error('EMAIL_ALREADY_EXISTS');
+    return this.repo.createAndSave(input);
+  }
+}
+
+user.controller.ts
+
+
+import { Request, Response } from 'express';
+import { UserService } from './user.service';
+
+const service = new UserService();
+
+export const getUsers = async (_req: Request, res: Response) => {
+  const users = await service.list();
+  res.json(users);
+};
+
+export const createUser = async (req: Request, res: Response) => {
+  try {
+    const created = await service.create(req.body);
+    res.status(201).json(created);
+  } catch (err: any) {
+    if (err?.message === 'EMAIL_ALREADY_EXISTS') {
+      return res.status(409).json({ message: 'El email ya existe' });
+    }
+    return res.status(500).json({ message: 'Error creando usuario' });
+  }
+};
+
+user.routes.ts
+
+import { Router } from 'express';
+import { getUsers, createUser } from './user.controller';
+
+const router = Router();
+
+/**
+ * @swagger
+ * tags:
+ *   name: Users
+ *   description: Gestión de usuarios
+ */
+
+/**
+ * @swagger
+ * /api/users:
+ *   get:
+ *     summary: Listar usuarios
+ *     tags: [Users]
+ *     responses:
+ *       200:
+ *         description: Lista de usuarios
+ */
+router.get('/', getUsers);
+
+/**
+ * @swagger
+ * /api/users:
+ *   post:
+ *     summary: Crear usuario
+ *     tags: [Users]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [name, email]
+ *             properties:
+ *               name: { type: string }
+ *               email: { type: string }
+ *     responses:
+ *       201: { description: Usuario creado }
+ *       409: { description: Email ya existe }
+ */
+router.post('/', createUser);
+
+export default router;
+
+
+
+se crea el archivo app.ts sobre la carpeta src
+
+import express from 'express';
+import pinoHttp from 'pino-http';
+import { logger } from './core/logger';
+import { setupSwagger } from './core/swagger';
+import AppDataSource from './core/db/data-source';
+import userRoutes from './modules/users/user.routes';
+
+// (Opcional)
+import cors from 'cors';
+import helmet from 'helmet';
+
+const app = express();
+
+app.use(express.json());
+app.use(pinoHttp({ logger }));
+app.use(cors());
+app.use(helmet());
+
+// Swagger UI en /docs
+setupSwagger(app);
+
+/**
+ * @swagger
+ * /health:
+ *   get:
+ *     summary: Healthcheck de la aplicación
+ *     responses:
+ *       200:
+ *         description: OK
+ */
+app.get('/health', (_req, res) => {
+    res.json({ status: 'ok', uptime: process.uptime() });
+});
+
+/**
+ * @swagger
+ * /health/db:
+ *   get:
+ *     summary: Healthcheck de la base de datos
+ *     responses:
+ *       200: { description: Conexión OK }
+ *       500: { description: Falla de conexión }
+ */
+app.get('/health/db', async (_req, res) => {
+    try {
+        await AppDataSource.query('SELECT 1 AS ok');
+        res.json({ status: 'ok' });
+    } catch (err) {
+        res.status(500).json({ status: 'down', error: (err as Error).message });
+    }
+});
+
+// Rutas de features
+app.use('/api/users', userRoutes);
+
+export default app;
+
+se ejecuta  npm i --save-dev @types/cors
+
+luego sobre la carpeta src se crea main.ts
+
+
+
+import 'reflect-metadata';
+import { config } from './core/config';
+import { logger } from './core/logger';
+import AppDataSource from './core/db/data-source';
+import app from './app';
+
+async function bootstrap() {
+  try {
+    await AppDataSource.initialize();
+    app.listen(config.port, () => logger.info(`API running at http://localhost:${config.port}`));
+  } catch (err) {
+    logger.error({ err }, 'Failed to initialize DB');
+    process.exit(1);
+  }
+}
+
+bootstrap();
+
+
+
+se cambian los scripts en el archivo package.json
+
+"scripts": {
+    "dev": "nodemon",
+    "build": "rimraf dist && tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "migration:generate": "node --require ts-node/register ./node_modules/typeorm/cli.js migration:generate src/core/db/migrations/Init -d src/core/db/data-source.ts",
+    "migration:run": "node --require ts-node/register ./node_modules/typeorm/cli.js migration:run -d src/core/db/data-source.ts",
+    "migration:revert": "node --require ts-node/register ./node_modules/typeorm/cli.js migration:revert -d src/core/db/data-source.ts"
+  },
+
+
+luego se configura la base
+
+y se crea una base de datos con el nombre de appdb
+
+
+http://localhost:3000/health
+http://localhost:3000/health/db
+http://localhost:3000/docs
